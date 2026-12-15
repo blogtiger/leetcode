@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>钢琴听音练习</title>
+<meta name="theme-color" content="#14213d">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f6f3ec,#0f1626);--ink:light-dark(#14213d,#eef1f7);--mut:light-dark(#5b6478,#9aa4b8);--card:light-dark(#fff,#18223a);--acc:#e85d3f;--ok:#2f9e6b;--key:light-dark(#fff,#e9ecf2)}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;height:100%}
+body{background:var(--bg);color:var(--ink);font:16px/1.5 -apple-system,"PingFang SC","Noto Sans SC",system-ui,sans-serif;padding:max(16px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(16px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:14px;max-width:560px;margin-inline:auto}
+h1{font-size:22px;margin:0}
+.big{background:var(--card);border-radius:20px;padding:22px 16px;text-align:center}
+#note{font-size:96px;font-weight:800;line-height:1}
+#solf{font-size:22px;color:var(--mut);height:30px}
+#hz{color:var(--mut);font-size:14px;height:22px}
+.meter{position:relative;height:10px;background:light-dark(#e6e1d6,#26314d);border-radius:5px;margin:12px 8px 0}
+.meter i{position:absolute;left:50%;top:-4px;width:2px;height:18px;background:var(--mut)}
+#needle{position:absolute;top:-5px;width:20px;height:20px;border-radius:50%;background:var(--acc);left:calc(50% - 10px);transition:left .08s}
+.lbl{display:flex;justify-content:space-between;font-size:13px;color:var(--mut);margin:4px 8px 0}
+.kb{display:flex;gap:4px;height:120px}
+.kb div{flex:1;background:var(--key);border-radius:0 0 8px 8px;border:1px solid light-dark(#cfc8b8,#3a4666);display:flex;align-items:flex-end;justify-content:center;padding-bottom:8px;font-weight:700;color:#14213d;transition:background .1s}
+.kb .on{background:var(--acc);color:#fff}
+.kb .tgt{outline:3px solid var(--ok);outline-offset:-3px}
+.seq{display:flex;gap:6px;flex-wrap:wrap;justify-content:center}
+.seq span{width:36px;height:36px;border-radius:50%;display:grid;place-items:center;background:var(--card);font-weight:700;border:2px solid transparent}
+.seq .done{background:var(--ok);color:#fff}
+.seq .cur{border-color:var(--acc)}
+button{font:inherit;font-weight:700;min-height:48px;border:0;border-radius:14px;padding:0 18px;cursor:pointer}
+#go{background:var(--acc);color:#fff;width:100%;font-size:18px}
+.row{display:flex;gap:8px}
+.row button{flex:1;background:var(--card);color:var(--ink)}
+.row button.sel{background:var(--ink);color:var(--bg)}
+#msg{text-align:center;color:var(--mut);min-height:24px}
+#msg.ok{color:var(--ok);font-weight:700}
+</style>
+</head>
+<body>
+<h1>钢琴听音练习</h1>
+<div class="big">
+  <div id="note">–</div>
+  <div id="solf">弹一个音试试</div>
+  <div id="hz"></div>
+  <div class="meter"><i></i><b id="needle"></b></div>
+  <div class="lbl"><span>偏低</span><span>准</span><span>偏高</span></div>
+</div>
+<div class="kb" id="kb"></div>
+<div class="row">
+  <button id="m1" class="sel">自由弹</button>
+  <button id="m2">练 C D E F G</button>
+</div>
+<div class="seq" id="seq" hidden></div>
+<div id="msg">点下面按钮，允许使用麦克风</div>
+<button id="go">开始听</button>
+
+<script>
+{
+const N=['C','C#','D','D#','E','F','F#','G','G#','A','A#','B'];
+const S={C:'do',D:'re',E:'mi',F:'fa',G:'sol',A:'la',B:'si'};
+const WK=['C','D','E','F','G','A','B'];
+const SEQ=['C','D','E','F','G','F','E','D','C'];
+const $=id=>document.getElementById(id);
+$('kb').innerHTML=WK.map(k=>`<div data-k="${k}">${k}</div>`).join('');
+let mode='free',pos=0,ctx,an,buf,run=false,last=null,since=0,lastHit=0;
+
+function drawSeq(){
+  $('seq').innerHTML=SEQ.map((n,i)=>`<span class="${i<pos?'done':i===pos?'cur':''}">${n}</span>`).join('');
+  document.querySelectorAll('.kb div').forEach(d=>d.classList.toggle('tgt',mode==='seq'&&pos<SEQ.length&&d.dataset.k===SEQ[pos]));
+}
+function setMode(m){
+  mode=m;pos=0;$('m1').classList.toggle('sel',m==='free');$('m2').classList.toggle('sel',m==='seq');
+  $('seq').hidden=m!=='seq';drawSeq();
+  msg(m==='seq'?'从拇指开始：先弹 C':'随便弹，看它认出来的音',false);
+}
+$('m1').onclick=()=>setMode('free');
+$('m2').onclick=()=>setMode('seq');
+function msg(t,ok){$('msg').textContent=t;$('msg').className=ok?'ok':''}
+
+// 自相关音高检测
+function pitch(b,sr){
+  let n=b.length,rms=0;for(let i=0;i<n;i++)rms+=b[i]*b[i];rms=Math.sqrt(rms/n);
+  if(rms<0.012)return -1;
+  let r1=0,r2=n-1,t=0.2;
+  for(let i=0;i<n/2;i++)if(Math.abs(b[i])<t){r1=i;break}
+  for(let i=1;i<n/2;i++)if(Math.abs(b[n-i])<t){r2=n-i;break}
+  b=b.slice(r1,r2);n=b.length;
+  const c=new Float32Array(n);
+  for(let i=0;i<n;i++){let s=0;for(let j=0;j<n-i;j++)s+=b[j]*b[j+i];c[i]=s}
+  let d=0;while(d<n-1&&c[d]>c[d+1])d++;
+  let mx=-1,mp=-1;for(let i=d;i<n;i++)if(c[i]>mx){mx=c[i];mp=i}
+  if(mp<1)return -1;
+  const x1=c[mp-1],x2=c[mp],x3=c[mp+1]??x2,a=(x1+x3-2*x2)/2,bb=(x3-x1)/2;
+  const T=a?mp-bb/(2*a):mp;
+  return sr/T;
+}
+
+function tick(){
+  if(!run)return;
+  an.getFloatTimeDomainData(buf);
+  const f=pitch(buf,ctx.sampleRate),now=performance.now();
+  if(f>50&&f<2200){
+    const m=12*Math.log2(f/440)+69,r=Math.round(m),cents=Math.round((m-r)*100);
+    const name=N[(r%12+12)%12],oct=Math.floor(r/12)-1;
+    $('note').textContent=name+oct;
+    $('solf').textContent=S[name]||'（黑键）';
+    $('hz').textContent=f.toFixed(1)+' Hz · '+(cents>0?'+':'')+cents+' 音分';
+    $('needle').style.left=`calc(${50+cents}% - 10px)`;
+    document.querySelectorAll('.kb div').forEach(d=>d.classList.toggle('on',d.dataset.k===name));
+    if(name!==last){last=name;since=now}
+    if(mode==='seq'&&pos<SEQ.length&&name===SEQ[pos]&&now-since>120&&now-lastHit>250){
+      pos++;lastHit=now;last=null;drawSeq();
+      if(pos===SEQ.length)msg('全部弹对了！再来一遍点「练 C D E F G」',true);
+      else msg('对！下一个：'+SEQ[pos],true);
+    }
+  }else if(now-since>400){
+    document.querySelectorAll('.kb div.on').forEach(d=>d.classList.remove('on'));
+  }
+  requestAnimationFrame(tick);
+}
+
+$('go').onclick=async()=>{
+  if(run){run=false;ctx&&ctx.close();$('go').textContent='开始听';msg('已停止',false);return}
+  try{
+    const st=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+    ctx=new (window.AudioContext||window.webkitAudioContext)();
+    an=ctx.createAnalyser();an.fftSize=4096;buf=new Float32Array(an.fftSize);
+    ctx.createMediaStreamSource(st).connect(an);
+    run=true;$('go').textContent='停止';
+    msg(mode==='seq'?'在听…先弹 C':'在听…弹一个音',false);tick();
+  }catch(e){msg('打不开麦克风：要用 Safari / Chrome 通过 https 打开，并允许麦克风',false)}
+};
+drawSeq();
+}
+</script>
+</body>
+</html>
